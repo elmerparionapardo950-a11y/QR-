@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Horarios semanales · Asistencia QR</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div id="top"></div>
+<main>
+  <h1>Horarios semanales de profesores</h1>
+  <p>Configura una hora diferente para cada día. Si un profesor no tiene horario ese día, el escáner no registrará asistencia.</p>
+  <div id="m" class="msg"></div>
+
+  <form id="f" class="card grid">
+    <div style="grid-column:1/-1">
+      <label for="profesor">Profesor</label>
+      <select id="profesor" required></select>
+    </div>
+    <div>
+      <label for="dia">Día de la semana</label>
+      <select id="dia" required>
+        <option value="1">Lunes</option>
+        <option value="2">Martes</option>
+        <option value="3">Miércoles</option>
+        <option value="4">Jueves</option>
+        <option value="5">Viernes</option>
+        <option value="6">Sábado</option>
+        <option value="7">Domingo</option>
+      </select>
+    </div>
+    <div><label for="inicio">Hora de ingreso</label><input id="inicio" type="time" required></div>
+    <div><label for="fin">Hora de salida</label><input id="fin" type="time" required></div>
+    <div><label for="tolerancia">Tolerancia (minutos)</label><input id="tolerancia" type="number" min="0" max="180" value="5" required></div>
+    <div><button class="btn" id="guardar">Guardar horario</button></div>
+  </form>
+
+  <div class="card">
+    <label for="filtro">Ver horario de</label>
+    <select id="filtro"></select>
+  </div>
+
+  <div class="card scroll">
+    <table>
+      <thead><tr><th>Día</th><th>Ingreso</th><th>Salida</th><th>Tolerancia</th><th>Acciones</th></tr></thead>
+      <tbody id="tb"><tr><td colspan="5">Selecciona un profesor.</td></tr></tbody>
+    </table>
+  </div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="../js/config.js"></script>
+<script src="../js/common.js"></script>
+<script>
+const dias = {1:'Lunes',2:'Martes',3:'Miércoles',4:'Jueves',5:'Viernes',6:'Sábado',7:'Domingo'};
+let profesores = [];
+let horarios = [];
+
+async function cargarProfesores() {
+  const {data, error} = await db.from('profesores')
+    .select('id,nombres,apellidos').eq('activo', true).order('apellidos');
+  if (error) throw error;
+  profesores = data || [];
+  const opciones = profesores.map(p =>
+    `<option value="${p.id}">${esc(p.apellidos + ', ' + p.nombres)}</option>`
+  ).join('');
+  $('profesor').innerHTML = opciones;
+  $('filtro').innerHTML = opciones;
+  if (!profesores.length) {
+    $('profesor').innerHTML = '<option value="">No hay profesores activos</option>';
+    $('filtro').innerHTML = '<option value="">No hay profesores activos</option>';
+  }
+}
+
+async function cargarHorarios() {
+  const id = $('filtro').value;
+  if (!id) {
+    $('tb').innerHTML = '<tr><td colspan="5">No hay profesores registrados.</td></tr>';
+    return;
+  }
+  const {data, error} = await db.from('profesor_horarios')
+    .select('*').eq('profesor_id', id).order('dia_semana');
+  if (error) throw error;
+  horarios = data || [];
+  $('tb').innerHTML = horarios.map(h => `
+    <tr>
+      <td>${dias[h.dia_semana]}</td>
+      <td>${h.hora_inicio.slice(0,5)}</td>
+      <td>${h.hora_fin.slice(0,5)}</td>
+      <td>${h.tolerancia_min} min</td>
+      <td style="white-space:nowrap">
+        <button class="btn sm sec" data-edit="${h.id}">Editar</button>
+        <button class="btn sm sec" data-delete="${h.id}">Eliminar</button>
+      </td>
+    </tr>`).join('') || '<tr><td colspan="5">Este profesor todavía no tiene horarios.</td></tr>';
+}
+
+$('filtro').addEventListener('change', async () => {
+  try { await cargarHorarios(); } catch(e) { aviso($('m'),'err',e.message); }
+});
+
+$('f').onsubmit = async e => {
+  e.preventDefault();
+  const profesor_id = $('profesor').value;
+  const dia_semana = Number($('dia').value);
+  const hora_inicio = $('inicio').value;
+  const hora_fin = $('fin').value;
+  const tolerancia_min = Number($('tolerancia').value);
+
+  if (!profesor_id) return aviso($('m'),'err','Primero registra un profesor.');
+  if (hora_fin <= hora_inicio) return aviso($('m'),'err','La hora de salida debe ser posterior a la hora de ingreso.');
+
+  const {error} = await db.from('profesor_horarios').upsert(
+    {profesor_id, dia_semana, hora_inicio, hora_fin, tolerancia_min},
+    {onConflict:'profesor_id,dia_semana'}
+  );
+  if (error) return aviso($('m'),'err',error.message);
+
+  $('filtro').value = profesor_id;
+  aviso($('m'),'ok','Horario semanal guardado correctamente.');
+  await cargarHorarios();
+};
+
+$('tb').addEventListener('click', async e => {
+  const edit = e.target.closest('[data-edit]');
+  const del = e.target.closest('[data-delete]');
+  if (edit) {
+    const h = horarios.find(x => String(x.id) === edit.dataset.edit);
+    if (!h) return;
+    $('profesor').value = h.profesor_id;
+    $('dia').value = String(h.dia_semana);
+    $('inicio').value = h.hora_inicio.slice(0,5);
+    $('fin').value = h.hora_fin.slice(0,5);
+    $('tolerancia').value = h.tolerancia_min;
+    window.scrollTo({top:0,behavior:'smooth'});
+  }
+  if (del) {
+    const h = horarios.find(x => String(x.id) === del.dataset.delete);
+    if (!h || !confirm('¿Eliminar el horario de ' + dias[h.dia_semana] + '?')) return;
+    const {error} = await db.from('profesor_horarios').delete().eq('id',h.id);
+    if (error) aviso($('m'),'err',error.message);
+    else aviso($('m'),'ok','Horario eliminado.');
+    await cargarHorarios();
+  }
+});
+
+(async () => {
+  try {
+    await requireAdmin();
+    renderTop('hor');
+    await cargarProfesores();
+    await cargarHorarios();
+  } catch(e) {
+    aviso($('m'),'err',e.message);
+  }
+})();
+</script>
+</body>
+</html>

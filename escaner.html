@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="es"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Escáner de asistencia</title>
+<link rel="stylesheet" href="assets/style.css">
+<style>
+  body{background:linear-gradient(160deg,#14231c,#244a38);color:#fff;min-height:100vh}
+  .wrap{max-width:520px;margin:0 auto;padding:18px 16px 30px;text-align:center}
+  h1{margin:6px 0 0;font-size:1.4rem}
+  #reloj{font-size:3rem;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:1px;line-height:1.1;margin-top:6px}
+  #fecha{color:#b9d3c6;margin-bottom:14px;text-transform:capitalize}
+  #lector{background:#000;border-radius:18px;overflow:hidden;min-height:260px;border:3px solid rgba(255,255,255,.18);box-shadow:0 10px 30px rgba(0,0,0,.35)}
+  #res{margin-top:16px;padding:18px 16px;border-radius:18px;display:none;box-shadow:0 10px 30px rgba(0,0,0,.35);animation:pop .25s ease-out}
+  @keyframes pop{from{transform:scale(.94);opacity:0}}
+  #res .ico{font-size:2.4rem;line-height:1}
+  #res .tipo{display:inline-block;margin:6px 0 4px;padding:2px 14px;border-radius:99px;background:rgba(255,255,255,.22);font-weight:800;font-size:.85rem;letter-spacing:1px}
+  #res .nom{font-size:1.5rem;font-weight:800;line-height:1.2}
+  #res .msg2{font-size:1.15rem;font-weight:600;margin-top:2px}
+  #res .det{margin-top:10px;display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
+  #res .det span{background:rgba(0,0,0,.22);border-radius:8px;padding:3px 10px;font-size:.88rem}
+  #res.ok{background:#1f6f5c}#res.late{background:#b45309}#res.info{background:#3b5b8c}#res.err{background:#b3261e}
+  .hint{color:#b9d3c6;font-size:.88rem;margin-top:14px}
+  #hist{margin-top:18px;text-align:left}
+  #hist h2{font-size:.8rem;text-transform:uppercase;letter-spacing:1px;color:#b9d3c6;margin:0 0 8px}
+  #hist div{display:flex;justify-content:space-between;gap:10px;background:rgba(255,255,255,.08);border-radius:10px;padding:8px 12px;margin-bottom:6px;font-size:.92rem}
+  #hist small{color:#b9d3c6;white-space:nowrap}
+</style></head><body>
+<div class="wrap">
+  <h1>Marca tu asistencia</h1>
+  <div id="reloj">--:--:--</div><div id="fecha"></div>
+  <div id="lector"></div>
+  <div id="res" role="status" aria-live="polite"></div>
+  <p class="hint">Muestra tu código QR frente a la cámara. El primer escaneo del día marca ingreso; el siguiente, salida.</p>
+  <div id="hist" class="hide"><h2>Últimos registros</h2><div id="histl" style="display:block;background:none;padding:0"></div></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script src="js/config.js"></script>
+<script src="js/common.js"></script>
+<script>
+const res = $('res');
+let ocupado = false;
+
+setInterval(() => {
+  const d = new Date();
+  $('reloj').textContent = d.toLocaleTimeString('es-PE', {hour12: false, timeZone: TZ});
+  $('fecha').textContent = d.toLocaleDateString('es-PE', {weekday: 'long', day: 'numeric', month: 'long', timeZone: TZ});
+}, 1000);
+
+// Sonido corto de confirmación (sin archivos externos).
+let audio;
+function pitido(notas) {
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    let t = audio.currentTime;
+    notas.forEach(([f, d]) => {
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.frequency.value = f; o.connect(g); g.connect(audio.destination);
+      g.gain.setValueAtTime(.18, t); g.gain.exponentialRampToValueAtTime(.001, t + d);
+      o.start(t); o.stop(t + d); t += d;
+    });
+  } catch (e) {}
+}
+
+function mostrar(cls, icono, tipo, nombre, mensaje, chips) {
+  res.className = cls; res.style.display = 'block';
+  res.innerHTML = '<div class="ico"></div><div class="tipo"></div><div class="nom"></div><div class="msg2"></div><div class="det"></div>';
+  res.querySelector('.ico').textContent = icono;
+  res.querySelector('.tipo').textContent = tipo;
+  res.querySelector('.tipo').style.display = tipo ? 'inline-block' : 'none';
+  res.querySelector('.nom').textContent = nombre || '';
+  res.querySelector('.msg2').textContent = mensaje;
+  (chips || []).filter(Boolean).forEach(c => { const s = document.createElement('span'); s.textContent = c; res.querySelector('.det').appendChild(s); });
+}
+
+function historial(d) {
+  $('hist').classList.remove('hide');
+  const fila = document.createElement('div');
+  const l = document.createElement('span'), h = document.createElement('small');
+  l.textContent = (d.tipo === 'salida' ? '↩ ' : d.estado === 'tardanza' ? '⏰ ' : '✔ ') + d.profesor;
+  h.textContent = (d.tipo === 'salida' ? 'Salida ' : 'Ingreso ') + (d.hora || '').slice(0, 5);
+  fila.append(l, h); $('histl').prepend(fila);
+  while ($('histl').children.length > 5) $('histl').lastChild.remove();
+}
+
+async function procesar(texto) {
+  if (ocupado) return;
+  ocupado = true;
+  try {
+    const {data: d, error} = await db.rpc('registrar_asistencia', {p_token: String(texto).trim()});
+    if (error) throw error;
+    if (!d.ok) {
+      mostrar('err', '✖', '', d.profesor, d.mensaje);
+      pitido([[220, .3]]);
+    } else if (d.tipo === 'ingreso') {
+      const tarde = d.estado === 'tardanza';
+      mostrar(tarde ? 'late' : 'ok', tarde ? '⏰' : '✔', 'INGRESO', d.profesor, tarde ? 'Tardanza' : 'Puntual',
+        ['Hora ' + d.hora.slice(0, 5), 'Horario ' + d.hora_programada, d.turno]);
+      pitido(tarde ? [[440, .15], [440, .15]] : [[660, .12], [880, .18]]);
+      historial(d);
+    } else if (d.tipo === 'salida') {
+      mostrar(d.salida_anticipada ? 'info' : 'ok', '↩', 'SALIDA', d.profesor, d.salida_anticipada ? 'Salida anticipada' : 'Salida registrada',
+        ['Hora ' + d.hora.slice(0, 5), d.hora_ingreso && 'Ingresó ' + d.hora_ingreso.slice(0, 5), 'Horario ' + d.hora_programada]);
+      pitido([[880, .12], [660, .18]]);
+      historial(d);
+    } else {
+      mostrar('info', 'ℹ', '', d.profesor, d.mensaje, [d.hora_ingreso && 'Ingresó ' + d.hora_ingreso.slice(0, 5), 'Horario ' + d.hora_programada]);
+      pitido([[520, .2]]);
+    }
+    if (navigator.vibrate) navigator.vibrate(d.ok ? 150 : [100, 60, 100]);
+  } catch (e) { mostrar('err', '⚠', '', '', 'Sin conexión. Revisa tu internet e intenta de nuevo.'); }
+  setTimeout(() => { ocupado = false; res.style.display = 'none'; }, 3500);
+}
+
+const lector = new Html5Qrcode('lector');
+lector.start({facingMode: 'environment'}, {fps: 10, qrbox: {width: 240, height: 240}}, procesar)
+  .catch(() => mostrar('err', '📷', '', '', 'No se pudo abrir la cámara. Permite el acceso; en celular se requiere HTTPS.'));
+</script></body></html>

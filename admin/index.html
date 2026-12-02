@@ -1,0 +1,59 @@
+<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hoy · Asistencia QR</title><link rel="stylesheet" href="../assets/style.css"></head><body>
+<div id="top"></div>
+<main>
+  <h1 id="titulo">Asistencia de hoy</h1>
+  <div id="m" class="msg"></div>
+  <div class="stats">
+    <div class="stat"><b id="s1">–</b><span>Profesores activos</span></div>
+    <div class="stat ok"><b id="s2">–</b><span>Puntuales</span></div>
+    <div class="stat late"><b id="s3">–</b><span>Tardanzas</span></div>
+    <div class="stat abs"><b id="s4">–</b><span>Sin marcar</span></div>
+  </div>
+  <div class="toolbar"><input id="q" type="search" placeholder="Buscar profesor…" aria-label="Buscar profesor"><span class="live" id="live">Actualizando…</span></div>
+  <div class="card scroll"><table>
+    <thead><tr><th>Profesor</th><th>Turno</th><th>Ingreso</th><th>Salida</th><th>Estado</th></tr></thead>
+    <tbody id="tb"></tbody>
+  </table></div>
+  <div class="card hide" id="aus"><strong>Sin marcar (<span id="auc">0</span>)</strong><div class="chips" id="aust"></div></div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="../js/config.js"></script><script src="../js/common.js"></script>
+<script>
+let asis = [];
+function pintar() {
+  const q = $('q').value.trim().toLowerCase();
+  const f = asis.filter(a => (a.profesores.apellidos + ' ' + a.profesores.nombres).toLowerCase().includes(q));
+  $('tb').innerHTML = f.map(a => `<tr class="${a.estado === 'tardanza' ? 'late-row' : ''}"><td><strong>${esc(a.profesores.apellidos + ', ' + a.profesores.nombres)}</strong></td>
+    <td>${esc(a.turnos?.nombre ?? 'Horario semanal')}</td><td>${horaLima(a.hora_ingreso)}</td>
+    <td>${a.hora_salida ? horaLima(a.hora_salida) : '<span class="tag aviso">En el colegio</span>'}</td><td>${tagEstado(a)}</td></tr>`).join('')
+    || `<tr><td colspan="5">${asis.length ? 'Sin resultados.' : 'Aún no hay marcaciones hoy.'}</td></tr>`;
+}
+async function cargar() {
+  const hoy = hoyLima();
+  $('titulo').textContent = 'Asistencia de hoy · ' + fmtFecha(hoy);
+  try {
+    const {data: profs, error} = await db.from('profesores').select('id,nombres,apellidos,turnos(nombre)').eq('activo', true);
+    if (error) throw error;
+    asis = await buscarAsistencias({desde: hoy, hasta: hoy});
+    const presentes = new Set(asis.map(a => a.profesor_id));
+    const ausentes = profs.filter(p => !presentes.has(p.id));
+    const tardes = asis.filter(a => a.estado === 'tardanza').length;
+    $('s1').textContent = profs.length;
+    $('s2').textContent = asis.length - tardes;
+    $('s3').textContent = tardes;
+    $('s4').textContent = ausentes.length;
+    pintar();
+    $('aus').classList.toggle('hide', !ausentes.length);
+    $('auc').textContent = ausentes.length;
+    $('aust').innerHTML = ausentes.map(p => `<span class="chip">${esc(p.apellidos + ' ' + p.nombres)} <small>${esc(p.turnos?.nombre ?? 'sin turno')}</small></span>`).join('');
+    $('live').textContent = 'Actualizado ' + new Date().toLocaleTimeString('es-PE', {hour: '2-digit', minute: '2-digit', hour12: false, timeZone: TZ});
+  } catch (e) { aviso($('m'), 'err', e.message); }
+}
+(async () => {
+  await requireAdmin(); renderTop('inicio');
+  $('q').oninput = pintar;
+  await cargar();
+  setInterval(cargar, 30000);
+})();
+</script></body></html>
